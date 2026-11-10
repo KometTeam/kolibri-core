@@ -232,4 +232,22 @@ void kb_tests_mpjson(void)
                                sizeof mp, &len),
                  KB_ERR_INVALID);
     }
+
+    KB_TEST("msgpack → JSON: глубина вложенности ограничена");
+    {
+        size_t i;
+        size_t deep = sizeof mp - 1;
+        /* 0x91 — массив из одного элемента; на дне лежит nil. */
+        memset(mp, 0x91, 32);
+        mp[32] = 0xc0;
+        CHECK_EQ(kb_mp_to_json(mp, 33, 0, json, sizeof json, NULL), KB_OK);
+        for (i = 0; i < 32; i++) {
+            CHECK_EQ(json[i], '[');
+        }
+
+        memset(mp, 0x91, deep);
+        mp[deep] = 0xc0;
+        CHECK_EQ(kb_mp_to_json(mp, deep + 1, 0, json, sizeof json, NULL),
+                 KB_ERR_LIMIT);
+    }
 }

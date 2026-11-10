@@ -175,7 +175,14 @@ static void jw_double(jw *w, double v)
 /* msgpack → JSON                                                      */
 /* ------------------------------------------------------------------ */
 
-static kb_status emit_value(kb_mp_reader *r, jw *w, int tagged);
+/*
+ * Вложенность массивов и map ограничена: значения читаются рекурсивно, и кадр
+ * из одних заголовков одноэлементного массива — сотни килобайт байта 0x91 —
+ * иначе исчерпывал стек потока и ронял процесс. Протокол так глубоко не ходит.
+ */
+#define KB_MPJSON_MAX_DEPTH 64
+
+static kb_status emit_value(kb_mp_reader *r, jw *w, int tagged, int depth);
 
 /* Ключ map как JSON-строка: строку берём как есть, число/булев/nil стягиваем. */
 static kb_status emit_key(kb_mp_reader *r, jw *w)
@@ -220,7 +227,7 @@ static kb_status emit_key(kb_mp_reader *r, jw *w)
 }
 
 /* Значение уже прочитано в v; вывести его как JSON. */
-static kb_status emit_read(kb_mp_reader *r, kb_mp_value *v, jw *w, int tagged)
+static kb_status emit_read(kb_mp_reader *r, kb_mp_value *v, jw *w, int tagged, int depth)
 {
     size_t i;
     kb_status st;
@@ -265,12 +272,15 @@ static kb_status emit_read(kb_mp_reader *r, kb_mp_value *v, jw *w, int tagged)
         jw_raw(w, "\"}");
         return KB_OK;
     case KB_MP_ARRAY:
+        if (depth >= KB_MPJSON_MAX_DEPTH) {
+            return KB_ERR_LIMIT;
+        }
         jw_char(w, '[');
         for (i = 0; i < v->len; i++) {
             if (i != 0) {
                 jw_char(w, ',');
             }
-            st = emit_value(r, w, tagged);
+            st = emit_value(r, w, tagged, depth + 1);
             if (st != KB_OK) {
                 return st;
             }
@@ -278,6 +288,9 @@ static kb_status emit_read(kb_mp_reader *r, kb_mp_value *v, jw *w, int tagged)
         jw_char(w, ']');
         return KB_OK;
     case KB_MP_MAP:
+        if (depth >= KB_MPJSON_MAX_DEPTH) {
+            return KB_ERR_LIMIT;
+        }
         jw_char(w, '{');
         for (i = 0; i < v->len; i++) {
             if (i != 0) {
@@ -288,7 +301,7 @@ static kb_status emit_read(kb_mp_reader *r, kb_mp_value *v, jw *w, int tagged)
                 return st;
             }
             jw_char(w, ':');
-            st = emit_value(r, w, tagged);
+            st = emit_value(r, w, tagged, depth + 1);
             if (st != KB_OK) {
                 return st;
             }
@@ -300,14 +313,14 @@ static kb_status emit_read(kb_mp_reader *r, kb_mp_value *v, jw *w, int tagged)
     }
 }
 
-static kb_status emit_value(kb_mp_reader *r, jw *w, int tagged)
+static kb_status emit_value(kb_mp_reader *r, jw *w, int tagged, int depth)
 {
     kb_mp_value v;
     kb_status st = kb_mp_read(r, &v);
     if (st != KB_OK) {
         return st;
     }
-    return emit_read(r, &v, w, tagged);
+    return emit_read(r, &v, w, tagged, depth);
 }
 
 kb_status kb_mp_to_json(const uint8_t *mp, size_t mp_len, int tagged, char *out,
@@ -324,7 +337,7 @@ kb_status kb_mp_to_json(const uint8_t *mp, size_t mp_len, int tagged, char *out,
         return KB_ERR_INVALID;
     }
     jw_init(&w, out, cap);
-    st = emit_value(&r, &w, tagged);
+    st = emit_value(&r, &w, tagged, 0);
     if (st != KB_OK) {
         return st;
     }
